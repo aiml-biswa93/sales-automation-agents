@@ -1,0 +1,11 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+# Default: run CRM server. Override in docker-compose for email server.
+CMD ["python", "-m", "mcp_servers.crm_server"]

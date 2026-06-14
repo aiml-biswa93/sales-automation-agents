@@ -1,0 +1,61 @@
+version: "3.9"
+
+services:
+
+  # ── FastAPI + LangGraph ────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    ports:
+      - "8000:8000"
+    env_file: .env
+    volumes:
+      - .:/app        # hot-reload in dev
+    depends_on:
+      chromadb:
+        condition: service_healthy
+    networks:
+      - sales_net
+
+  # ── MCP CRM Server ─────────────────────────────────────────────────────────
+  mcp_crm:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.mcp
+    command: python -m mcp_servers.crm_server
+    env_file: .env
+    networks:
+      - sales_net
+
+  # ── MCP Email Server ───────────────────────────────────────────────────────
+  mcp_email:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.mcp
+    command: python -m mcp_servers.email_server
+    env_file: .env
+    networks:
+      - sales_net
+
+  # ── ChromaDB Vector Store ──────────────────────────────────────────────────
+  chromadb:
+    image: chromadb/chroma:latest
+    ports:
+      - "8001:8000"
+    volumes:
+      - chroma_data:/chroma/chroma
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - sales_net
+
+networks:
+  sales_net:
+    driver: bridge
+
+volumes:
+  chroma_data:
