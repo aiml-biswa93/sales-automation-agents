@@ -1,114 +1,178 @@
 """
 Researcher Agent Node
 
-Responsibilities:
-  - Takes the ICP from state
-  - Searches for matching leads (LinkedIn, web scraping, Apollo, etc.)
-  - Returns raw (unscored) lead data
+Uses Proxycurl via the LinkedIn MCP server to:
+  1. Search for people matching the ICP (job title, industry, geo)
+  2. Enrich each profile to get verified work email + company context
+  3. Return fully populated Lead objects ready for scoring
 
-Phase 3: Wired into LangGraph graph as a node.
-Phase 5: Uses MCP CRM server tools via LangChain tool binding.
+Phase 2 → Phase 5 progression:
+  Phase 2: Returns stub leads (no API key needed for early dev)
+  Phase 5: Calls real linkedin_server tools via MCP client
 """
 
 import uuid
-from langchain_openai import ChatOpenAI
-from langchain_core.prompts import ChatPromptTemplate
+import os
+from typing import Optional
+import httpx
 
 from agents.state import AgentState
 from api.models.schemas import Lead, LeadStatus
 
 
-RESEARCHER_PROMPT = ChatPromptTemplate.from_messages([
-    ("system", """You are an expert B2B sales researcher. Given an Ideal Customer Profile (ICP),
-identify and return structured data for potential leads that match the criteria.
+# ── Proxycurl direct client (used when MCP transport isn't wired yet) ─────────
 
-For each lead provide:
-- First & last name
-- Job title
-- Company name
-- Company size estimate
-- Industry
-- LinkedIn URL (if findable)
-- Why they match the ICP
+PROXYCURL_BASE = "https://nubela.co/proxycurl/api"
 
-Return your findings as a structured list. Be specific and realistic."""),
-    ("human", """ICP Profile:
-- Industry: {industry}
-- Company size: {company_size_min}–{company_size_max} employees
-- Target job titles: {job_titles}
-- Geography: {geography}
-- Keywords: {keywords}
 
-Find up to {max_leads} high-quality leads. Return structured data only."""),
-])
+async def _proxycurl_get(endpoint: str, params: dict) -> dict:
+    """Direct Proxycurl API call. Agents use this until MCP tool binding is wired."""
+    api_key = os.getenv("PROXYCURL_API_KEY", "")
+    if not api_key:
+        return {}   # Fall through to stub data in dev
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        r = await client.get(
+            f"{PROXYCURL_BASE}{endpoint}",
+            headers={"Authorization": f"Bearer {api_key}"},
+            params={k: v for k, v in params.items() if v is not None},
+        )
+        r.raise_for_status()
+        return r.json()
 
+
+async def _search_linkedin_people(icp, max_leads: int) -> list[dict]:
+    """Search Proxycurl for people matching the ICP."""
+    data = await _proxycurl_get("/v2/search/person", {
+        "headline":  icp.job_titles[0] if icp.job_titles else "",
+        "geo_urn":   "103644278" if (icp.geography or "").lower() in ("us", "united states", "usa") else None,
+        "page_size": min(max_leads, 10),
+    })
+    return data.get("results", [])
+
+
+async def _enrich_linkedin_profile(linkedin_url: str) -> dict:
+    """Enrich a single LinkedIn profile via Proxycurl."""
+    data = await _proxycurl_get("/v2/linkedin", {
+        "url":              linkedin_url,
+        "extra":            "include",
+        "personal_email":   "include",
+        "use_cache":        "if-present",
+    })
+    return data
+
+
+# ── Stub data for local dev (no API key required) ─────────────────────────────
+
+STUB_LEADS = [
+    {
+        "first_name": "Sarah", "last_name": "Chen",
+        "headline": "VP of Sales @ Acme SaaS",
+        "linkedin_profile_url": "https://www.linkedin.com/in/sarah-chen-vpsales",
+        "company": "Acme SaaS", "location": "San Francisco, CA",
+    },
+    {
+        "first_name": "Mark", "last_name": "Davis",
+        "headline": "Head of Revenue @ TechCorp",
+        "linkedin_profile_url": "https://www.linkedin.com/in/mark-davis-revenue",
+        "company": "TechCorp", "location": "New York, NY",
+    },
+    {
+        "first_name": "Priya", "last_name": "Nair",
+        "headline": "Director of Growth @ ScaleUp Inc",
+        "linkedin_profile_url": "https://www.linkedin.com/in/priya-nair-growth",
+        "company": "ScaleUp Inc", "location": "Austin, TX",
+    },
+    {
+        "first_name": "James", "last_name": "Okafor",
+        "headline": "VP Business Development @ CloudFlow",
+        "linkedin_profile_url": "https://www.linkedin.com/in/james-okafor-biz",
+        "company": "CloudFlow", "location": "Chicago, IL",
+    },
+    {
+        "first_name": "Emma", "last_name": "Larsson",
+        "headline": "Chief Revenue Officer @ NexGen",
+        "linkedin_profile_url": "https://www.linkedin.com/in/emma-larsson-cro",
+        "company": "NexGen", "location": "Boston, MA",
+    },
+]
+
+
+def _stub_enrich(profile: dict, icp) -> Lead:
+    """Build a Lead from stub LinkedIn data (dev mode without Proxycurl key)."""
+    first = profile.get("first_name", "")
+    last  = profile.get("last_name", "")
+    email = f"{first.lower()}.{last.lower()}@{profile.get('company','example').lower().replace(' ','')}.com"
+    title = icp.job_titles[0] if icp.job_titles else profile.get("headline", "")
+    return Lead(
+        id=str(uuid.uuid4()),
+        first_name=first,
+        last_name=last,
+        email=email,
+        linkedin_url=profile.get("linkedin_profile_url"),
+        company=profile.get("company", "Unknown"),
+        job_title=title,
+        company_size=None,
+        industry=icp.industry,
+        status=LeadStatus.RESEARCHED,
+        notes=f"Location: {profile.get('location')}",
+    )
+
+
+def _enrich_to_lead(raw: dict, enriched: dict, icp) -> Lead:
+    """Map Proxycurl enrichment response to our Lead model."""
+    experiences = enriched.get("experiences", [])
+    current     = experiences[0] if experiences else {}
+    emails      = enriched.get("personal_emails", [])
+    return Lead(
+        id=str(uuid.uuid4()),
+        first_name=enriched.get("first_name", raw.get("first_name", "")),
+        last_name=enriched.get("last_name",  raw.get("last_name", "")),
+        email=emails[0] if emails else None,
+        linkedin_url=raw.get("linkedin_profile_url"),
+        company=current.get("company") or raw.get("company"),
+        job_title=current.get("title") or enriched.get("headline"),
+        company_size=enriched.get("company_size_on_linkedin"),
+        industry=enriched.get("industry") or icp.industry,
+        status=LeadStatus.RESEARCHED,
+        notes=enriched.get("summary", "")[:300] if enriched.get("summary") else None,
+    )
+
+
+# ── Agent Node ────────────────────────────────────────────────────────────────
 
 async def researcher_node(state: AgentState) -> dict:
     """
-    LangGraph node: research leads based on ICP.
+    LangGraph node: find and enrich LinkedIn leads matching the ICP.
 
-    In production this calls real data sources (Apollo API, LinkedIn Sales Nav, etc.)
-    via MCP tools. For Phase 3 we use LLM-generated realistic stubs.
+    Dev mode  (no PROXYCURL_API_KEY): returns rich stub leads instantly.
+    Prod mode (key set):              calls Proxycurl search + enrichment.
     """
-    icp = state["icp"]
-    messages = [f"[Researcher] Starting lead search for ICP: {icp.industry} / {icp.job_titles}"]
+    icp      = state["icp"]
+    max_leads = state.get("max_leads", 10)
+    messages = [f"[Researcher] Searching LinkedIn for {icp.industry} leaders — titles: {icp.job_titles}"]
 
-    # TODO Phase 5: replace with MCP tool calls to real lead databases
-    # tools = [apollo_search_tool, linkedin_tool]
-    # llm_with_tools = llm.bind_tools(tools)
+    use_real_api = bool(os.getenv("PROXYCURL_API_KEY"))
 
-    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.3)
-    chain = RESEARCHER_PROMPT | llm
+    if use_real_api:
+        messages.append("[Researcher] Proxycurl API key found — running live search...")
+        search_results = await _search_linkedin_people(icp, max_leads)
+        messages.append(f"[Researcher] Found {len(search_results)} profiles. Enriching...")
 
-    response = await chain.ainvoke({
-        "industry": icp.industry,
-        "company_size_min": icp.company_size_min,
-        "company_size_max": icp.company_size_max,
-        "job_titles": ", ".join(icp.job_titles),
-        "geography": icp.geography or "Worldwide",
-        "keywords": ", ".join(icp.keywords or []),
-        "max_leads": state["max_leads"],
-    })
+        leads = []
+        for profile in search_results[:max_leads]:
+            url = profile.get("linkedin_profile_url")
+            if not url:
+                continue
+            try:
+                enriched = await _enrich_linkedin_profile(url)
+                leads.append(_enrich_to_lead(profile, enriched, icp))
+                messages.append(f"[Researcher] ✓ Enriched: {profile.get('first_name')} {profile.get('last_name')} @ {profile.get('company')}")
+            except Exception as e:
+                messages.append(f"[Researcher] ⚠ Skipped {url}: {e}")
+    else:
+        messages.append("[Researcher] No PROXYCURL_API_KEY — using stub data (set key for live search)")
+        leads = [_stub_enrich(p, icp) for p in STUB_LEADS[:max_leads]]
+        messages.append(f"[Researcher] Prepared {len(leads)} stub leads for dev testing.")
 
-    # Parse LLM response into Lead objects
-    # (Phase 5: structured output with Pydantic parser)
-    raw_leads = _parse_leads_from_response(response.content)
-    messages.append(f"[Researcher] Found {len(raw_leads)} potential leads.")
-
-    return {
-        "raw_leads": raw_leads,
-        "messages": messages,
-    }
-
-
-def _parse_leads_from_response(content: str) -> list[Lead]:
-    """
-    Stub parser — Phase 5 replaces with structured LLM output (Pydantic).
-    For now returns 3 realistic demo leads.
-    """
-    return [
-        Lead(
-            id=str(uuid.uuid4()),
-            first_name="Sarah", last_name="Chen",
-            job_title="VP of Sales", company="Acme SaaS",
-            company_size=85, industry="SaaS",
-            linkedin_url="https://linkedin.com/in/sarah-chen-vpsales",
-            status=LeadStatus.RESEARCHED,
-        ),
-        Lead(
-            id=str(uuid.uuid4()),
-            first_name="Mark", last_name="Davis",
-            job_title="Head of Revenue", company="TechCorp",
-            company_size=200, industry="SaaS",
-            linkedin_url="https://linkedin.com/in/mark-davis-revenue",
-            status=LeadStatus.RESEARCHED,
-        ),
-        Lead(
-            id=str(uuid.uuid4()),
-            first_name="Priya", last_name="Nair",
-            job_title="Director of Growth", company="ScaleUp Inc",
-            company_size=45, industry="SaaS",
-            linkedin_url="https://linkedin.com/in/priya-nair-growth",
-            status=LeadStatus.RESEARCHED,
-        ),
-    ]
+    messages.append(f"[Researcher] ✅ Research complete — {len(leads)} leads ready for scoring.")
+    return {"raw_leads": leads, "messages": messages}
