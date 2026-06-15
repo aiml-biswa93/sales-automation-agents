@@ -14,6 +14,7 @@ This is the 'always-on' layer that keeps the pipeline moving without
 the sales rep having to manually check every thread.
 """
 
+import os
 from datetime import datetime, timedelta
 from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate
@@ -59,24 +60,58 @@ async def engagement_node(state: AgentState) -> dict:
     """
     LangGraph node: scan for replies and draft follow-ups.
 
-    Designed to run either:
-      a) At the end of every outreach run (checks recent replies)
-      b) Standalone via a scheduled background task every few hours
+    Dev mode  (no OPENAI_API_KEY + no Gmail token):
+      Returns a single simulated hot-lead reply so the full pipeline
+      completes and all state fields are populated. Lets you test the
+      entire graph without any credentials.
+
+    Prod mode: scans Gmail inbox, classifies intent with GPT-4o-mini,
+      and creates follow-up drafts for actionable replies.
 
     Phase 5: calls gmail_server MCP tools.
     Phase 6: scheduled via APScheduler in Docker.
     """
-    messages = ["[Engagement] Scanning Gmail for replies to outreach emails..."]
+    messages  = ["[Engagement] Scanning Gmail for replies to outreach emails..."]
     events: list[EngagementEvent] = []
 
-    # ── Gmail reply scan ──────────────────────────────────────────────────────
-    # Phase 5: replace with MCP client call to gmail_server.check_replies()
-    # For now we attempt a direct Gmail API call if credentials are available.
-    raw_replies = await _scan_gmail_replies()
+    # Dev mode: inject one simulated reply when Gmail not configured
+    token_path = os.getenv("GMAIL_TOKEN_PATH", "token.json")
+    use_llm    = bool(os.getenv("OPENAI_API_KEY", "").strip())
+    gmail_ok   = os.path.exists(token_path)
 
+    if not gmail_ok:
+        messages.append(
+            "[Engagement] Gmail not configured — injecting simulated reply for dev testing"
+        )
+        # Simulate Emma Larsson (highest-scored lead) replying with interest
+        outreach_leads = state.get("outreach_leads", [])
+        hot_lead = outreach_leads[0] if outreach_leads else None
+        name    = f"{hot_lead.first_name} {hot_lead.last_name}" if hot_lead else "Emma Larsson"
+        company = hot_lead.company if hot_lead else "NexGen"
+
+        event: EngagementEvent = {
+            "event_type":  "email_reply",
+            "lead_id":     hot_lead.id if hot_lead else "dev-lead-001",
+            "lead_name":   name,
+            "channel":     "gmail",
+            "snippet":     f"Hi, thanks for reaching out! I'm interested in learning more about how this works for teams like ours at {company}. Can we set up a call next week?",
+            "thread_id":   "dev-thread-001",
+            "detected_at": datetime.utcnow().isoformat(),
+        }
+        events.append(event)
+        messages.append(
+            f"[Engagement] 🔥 HOT LEAD (simulated): {name} @ {company} — intent: INTERESTED"
+        )
+        messages.append(
+            "[Engagement] ✅ Engagement scan complete (dev mode — 1 simulated hot reply)."
+        )
+        return {"engagement_events": events, "messages": messages, "completed": True}
+
+    # ── Prod: real Gmail scan ─────────────────────────────────────────────────
+    raw_replies = await _scan_gmail_replies()
     if not raw_replies:
         messages.append("[Engagement] No new replies found in the last 24 hours.")
-        return {"engagement_events": events, "messages": messages}
+        return {"engagement_events": events, "messages": messages, "completed": True}
 
     messages.append(f"[Engagement] Found {len(raw_replies)} replies — classifying intent...")
 
@@ -124,7 +159,7 @@ async def engagement_node(state: AgentState) -> dict:
     messages.append(
         f"[Engagement] ✅ Engagement scan complete — {len(events)} events logged."
     )
-    return {"engagement_events": events, "messages": messages}
+    return {"engagement_events": events, "messages": messages, "completed": True}
 
 
 async def _scan_gmail_replies() -> list[dict]:

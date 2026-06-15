@@ -1,0 +1,128 @@
+# Cloud Build CI/CD pipeline
+# Trigger: push to main branch on GitHub
+# Flow: test → build image → push to Artifact Registry → deploy to Cloud Run
+
+substitutions:
+  _REGION: us-central1
+  _PROJECT_ID: sales-agents-prod
+  _REPO: sales-agents
+  _API_SERVICE: sales-agents-api
+  _FRONTEND_SERVICE: sales-agents-frontend
+
+steps:
+  # ── 1. Install Python deps + run tests ─────────────────────────────────
+  - name: "python:3.11-slim"
+    id: "test"
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        pip install -r requirements.txt --break-system-packages -q
+        CHECKPOINT_ENABLED=false pytest tests/ -x -q --tb=short
+    dir: "."
+
+  # ── 2. Build API Docker image ──────────────────────────────────────────
+  - name: "gcr.io/cloud-builders/docker"
+    id: "build-api"
+    waitFor: ["test"]
+    args:
+      - build
+      - --target=runtime
+      - -t
+      - "${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/api:$COMMIT_SHA"
+      - -t
+      - "${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/api:latest"
+      - .
+
+  # ── 3. Build Frontend Docker image ────────────────────────────────────
+  - name: "gcr.io/cloud-builders/docker"
+    id: "build-frontend"
+    waitFor: ["test"]
+    args:
+      - build
+      - -t
+      - "${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/frontend:$COMMIT_SHA"
+      - -t
+      - "${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/frontend:latest"
+      - ./frontend
+
+  # ── 4. Push images ─────────────────────────────────────────────────────
+  - name: "gcr.io/cloud-builders/docker"
+    id: "push-api"
+    waitFor: ["build-api"]
+    args:
+      - push
+      - --all-tags
+      - "${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/api"
+
+  - name: "gcr.io/cloud-builders/docker"
+    id: "push-frontend"
+    waitFor: ["build-frontend"]
+    args:
+      - push
+      - --all-tags
+      - "${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/frontend"
+
+  # ── 5. Run DB migrations ───────────────────────────────────────────────
+  - name: "${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/api:$COMMIT_SHA"
+    id: "migrate"
+    waitFor: ["push-api"]
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        alembic -c db/alembic.ini upgrade head
+    secretEnv: ["DATABASE_URL"]
+
+  # ── 6. Deploy API to Cloud Run ─────────────────────────────────────────
+  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    id: "deploy-api"
+    waitFor: ["migrate"]
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_API_SERVICE}
+      - --image=${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/api:$COMMIT_SHA
+      - --region=${_REGION}
+      - --platform=managed
+      - --quiet
+
+  # ── 7. Deploy Frontend to Cloud Run ───────────────────────────────────
+  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk"
+    id: "deploy-frontend"
+    waitFor: ["push-frontend"]
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_FRONTEND_SERVICE}
+      - --image=${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/frontend:$COMMIT_SHA
+      - --region=${_REGION}
+      - --platform=managed
+      - --quiet
+
+  # ── 8. Smoke test ──────────────────────────────────────────────────────
+  - name: "curlimages/curl:8.7.1"
+    id: "smoke-test"
+    waitFor: ["deploy-api"]
+    args:
+      - -sf
+      - https://${_API_SERVICE}-url/health   # replace with actual Cloud Run URL
+
+availableSecrets:
+  secretManager:
+    - versionName: projects/${_PROJECT_ID}/secrets/DATABASE_URL/versions/latest
+      env: DATABASE_URL
+
+images:
+  - "${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/api:$COMMIT_SHA"
+  - "${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/api:latest"
+  - "${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/frontend:$COMMIT_SHA"
+  - "${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/frontend:latest"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_MEDIUM
+
+timeout: "1200s"

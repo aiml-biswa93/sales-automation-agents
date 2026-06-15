@@ -1,76 +1,131 @@
-version: "3.9"
+# ══════════════════════════════════════════════════════════════════════════════
+# Sales Automation Agents — docker-compose.yml
+#
+# Services:
+#   api       — FastAPI + LangGraph app (single worker, in-process state)
+#   chromadb  — Vector store (optional; app falls back to ephemeral if absent)
+#
+# MCP servers (linkedin_server, crm_server, email_server) run as stdio
+# subprocesses spawned BY the api container — they do NOT need separate
+# Docker services. Stdio transport = zero networking overhead.
+#
+# Quick start:
+#   cp .env.example .env      # fill in your API keys
+#   docker compose up --build
+#
+# Credentials rule: NEVER commit .env — it is in .gitignore.
+# ══════════════════════════════════════════════════════════════════════════════
 
 services:
 
-  # ── FastAPI + LangGraph ────────────────────────────────────────────────────
+  # ── FastAPI Application ─────────────────────────────────────────────────────
   api:
     build:
       context: .
-      dockerfile: docker/Dockerfile.api
+      dockerfile: Dockerfile
+      target: runtime
+    image: sales-automation-agents:latest
+    container_name: sales-agent-api
+    restart: unless-stopped
+
     ports:
       - "8000:8000"
-    env_file: .env
+
+    # Secrets injected at runtime from .env — never baked into the image
+    env_file:
+      - .env
+
+    environment:
+      # Override / supplement .env values here (non-secret config only)
+      CHECKPOINT_DB_PATH: /app/data/checkpoints.db
+      CHROMADB_HOST: chromadb
+      CHROMADB_PORT: "8001"
+      OLLAMA_BASE_URL: http://ollama:11434
+      # CHECKPOINT_ENABLED: "true"   # set to "false" to disable SqliteSaver
+      # USE_MCP_RESEARCHER: "true"   # set to use linkedin_server via MCP
+
     volumes:
-      - .:/app
-      - ./token.json:/app/token.json:ro      # Gmail OAuth token (mount after setup)
-      - ./credentials.json:/app/credentials.json:ro
+      # Persist checkpoint DB and Gmail OAuth token across container restarts
+      - agent_data:/app/data
+
     depends_on:
       chromadb:
         condition: service_healthy
-    networks:
-      - sales_net
+      ollama:
+        condition: service_healthy
 
-  # ── MCP LinkedIn Server (Proxycurl) ────────────────────────────────────────
-  mcp_linkedin:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.mcp
-    command: python -m mcp_servers.linkedin_server
-    env_file: .env
-    networks:
-      - sales_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 15s
+      retries: 3
 
-  # ── MCP CRM Server ─────────────────────────────────────────────────────────
-  mcp_crm:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.mcp
-    command: python -m mcp_servers.crm_server
-    env_file: .env
-    networks:
-      - sales_net
-
-  # ── MCP Gmail Server ───────────────────────────────────────────────────────
-  mcp_email:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.mcp
-    command: python -m mcp_servers.email_server
-    env_file: .env
-    volumes:
-      - ./token.json:/app/token.json:ro
-      - ./credentials.json:/app/credentials.json:ro
-    networks:
-      - sales_net
-
-  # ── ChromaDB Vector Store ──────────────────────────────────────────────────
+  # ── ChromaDB Vector Store ───────────────────────────────────────────────────
+  # The memory agent uses ChromaDB to store lead embeddings for similarity
+  # search. If this container is unavailable, the app falls back to in-memory
+  # ephemeral storage automatically.
   chromadb:
     image: chromadb/chroma:latest
+    container_name: sales-agent-chromadb
+    restart: unless-stopped
+
     ports:
-      - "8001:8000"
+      - "8001:8000"   # ChromaDB listens on 8000 inside the container
+
     volumes:
-      - chroma_data:/chroma/chroma
+      - chromadb_data:/chroma/chroma
+
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/heartbeat"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - sales_net
+      interval: 30s
+      timeout: 10s
+      start_period: 10s
+      retries: 3
 
-networks:
-  sales_net:
-    driver: bridge
 
+  # ── Ollama — Local LLM Server (Free) ───────────────────────────────────────
+  # Runs open-source LLMs (Llama 3.1, Mistral, Gemma 2, Qwen 2.5) entirely
+  # on your machine. No API key. No data leaves your server.
+  #
+  # After first start, pull a model:
+  #   docker compose exec ollama ollama pull llama3.1
+  #
+  # GPU support (uncomment if you have an NVIDIA GPU):
+  #   deploy:
+  #     resources:
+  #       reservations:
+  #         devices:
+  #           - driver: nvidia
+  #             count: 1
+  #             capabilities: [gpu]
+  ollama:
+    image: ollama/ollama:latest
+    container_name: sales-agent-ollama
+    restart: unless-stopped
+
+    ports:
+      - "11434:11434"
+
+    volumes:
+      - ollama_data:/root/.ollama
+
+    environment:
+      OLLAMA_KEEP_ALIVE: "24h"   # keep model loaded in memory between requests
+
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+
+
+# ── Named Volumes ─────────────────────────────────────────────────────────────
 volumes:
-  chroma_data:
+  agent_data:
+    driver: local
+  chromadb_data:
+    driver: local
+  ollama_data:
+    driver: local

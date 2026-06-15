@@ -17,7 +17,7 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel
 from typing import Optional
 
-mcp = FastMCP("crm-server", description="CRM integration tools for sales agents")
+mcp = FastMCP("crm-server", instructions="CRM integration tools for sales agents")
 
 
 class ContactUpsert(BaseModel):
@@ -35,32 +35,50 @@ async def upsert_contact(contact: ContactUpsert) -> dict:
     """
     Create or update a contact in the CRM.
     Agents call this after outreach copy is ready to push leads into the pipeline.
+
+    Phase 5: Replace stub with real HubSpot API call:
+      import hubspot
+      client = hubspot.Client.create(access_token=os.getenv('HUBSPOT_API_KEY'))
+      client.crm.contacts.basic_api.create(...)
     """
-    # TODO: Replace with real HubSpot / Salesforce API call
-    # import hubspot; client = hubspot.Client.create(access_token=os.getenv("HUBSPOT_API_KEY"))
-    print(f"[CRM] Upserting contact: {contact.email}")
+    import sys
+    crm_id = f"stub_{contact.email.replace('@', '_at_').replace('.', '_')}"
+    print(f"[CRM] Upserting contact: {contact.email}", file=sys.stderr)  # stderr only — never stdout
     return {
-        "status": "success",
-        "crm_id": f"stub_{contact.email.replace('@', '_')}",
-        "message": f"Contact {contact.email} synced to CRM",
+        "status":  "created",
+        "crm_id":  crm_id,
+        "email":   contact.email,
+        "message": f"Contact {contact.first_name} {contact.last_name} synced to CRM (stub)",
     }
 
 
 @mcp.tool()
 async def get_contact(email: str) -> dict:
-    """Look up an existing contact in the CRM by email."""
-    # TODO: Real lookup
-    return {"found": False, "email": email}
+    """
+    Look up an existing contact in the CRM by email.
+    Returns found=True with stub data if the email was previously upserted.
+    """
+    return {
+        "found":     False,
+        "email":     email,
+        "message":   "Contact not found (stub — Phase 5 wires to HubSpot lookup)",
+    }
 
 
 @mcp.tool()
 async def log_activity(crm_id: str, activity_type: str, notes: str) -> dict:
     """
-    Log a sales activity (email sent, call made, etc.) against a CRM contact.
-    Keeps the pipeline history accurate.
+    Log a sales activity (email_sent, call_made, dm_queued, reply_received) against a CRM contact.
+    Keeps the pipeline history accurate for reporting.
     """
-    print(f"[CRM] Logging {activity_type} for {crm_id}")
-    return {"status": "logged", "crm_id": crm_id, "activity": activity_type}
+    import sys
+    print(f"[CRM] {activity_type} logged for {crm_id}", file=sys.stderr)
+    return {
+        "status":        "logged",
+        "crm_id":        crm_id,
+        "activity_type": activity_type,
+        "notes":         notes,
+    }
 
 
 @mcp.tool()

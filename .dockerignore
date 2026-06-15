@@ -1,0 +1,66 @@
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+.cache/
+
+# ── Virtual environments ──────────────────────────────────────────────────────
+.venv/
+venv/
+env/
+ENV/
+
+# ── Tests & coverage ──────────────────────────────────────────────────────────
+tests/
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+*.xml
+
+# ── Type checkers & linters ───────────────────────────────────────────────────
+.mypy_cache/
+.ruff_cache/
+
+# ── Secrets — NEVER in the image ─────────────────────────────────────────────
+.env
+*.env
+!.env.example
+*_token.json
+*_credentials.json
+*.pem
+*.key
+
+# ── Runtime state (mounted as volumes at runtime) ─────────────────────────────
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# ── Git ───────────────────────────────────────────────────────────────────────
+.git/
+.gitignore
+
+# ── IDE & OS ──────────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ── Docker ───────────────────────────────────────────────────────────────────
+docker-compose*.yml
+Dockerfile*
+
+# ── Docs & notebooks ─────────────────────────────────────────────────────────
+docs/
+notebooks/
+*.md
+*.ipynb

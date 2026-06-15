@@ -1,0 +1,71 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: sales-agents-api
+  annotations:
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        # VPC connector for Cloud SQL + Redis private access
+        run.googleapis.com/vpc-access-connector: sales-agents-connector
+        run.googleapis.com/vpc-access-egress: private-ranges-only
+        # Scale to zero when idle; max 10 instances
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "10"
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 300
+      serviceAccountName: sales-agents-api@PROJECT_ID.iam.gserviceaccount.com
+      containers:
+        - image: REGION-docker.pkg.dev/PROJECT_ID/sales-agents/api:latest
+          ports:
+            - containerPort: 8000
+          resources:
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+          env:
+            - name: CHECKPOINT_ENABLED
+              value: "true"
+            - name: CHECKPOINT_DB_PATH
+              value: /tmp/checkpoints.db
+            - name: CHROMADB_HOST
+              value: sales-agents-chromadb   # internal Cloud Run URL
+            - name: WORKERS
+              value: "1"
+          # Secrets from Secret Manager
+          envFrom: []
+          volumeMounts: []
+          # Individual secret bindings
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: DATABASE_URL
+                  key: latest
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: OPENAI_API_KEY
+                  key: latest
+            - name: PROXYCURL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: PROXYCURL_API_KEY
+                  key: latest
+            - name: FIREBASE_PROJECT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: FIREBASE_PROJECT_ID
+                  key: latest
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 30
+  traffic:
+    - percent: 100
+      latestRevision: true

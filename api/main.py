@@ -6,6 +6,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import structlog
+from dotenv import load_dotenv
+
+# Load .env before anything else — no-op if file is absent (e.g., when env
+# vars are injected directly by Docker / CI / the OS).
+load_dotenv()
 
 from api.routes import leads, campaigns, stream
 from api.routes import linkedin_queue
@@ -53,4 +58,5 @@ async def root():
 
 @app.get("/health", tags=["Health"])
 async def health():
-    return {"status": "healthy", "version": "0.2.0"}
+    from agents.llm import llm_backend_info
+    return {"status": "healthy", "version": "0.2.0", **llm_backend_info()}

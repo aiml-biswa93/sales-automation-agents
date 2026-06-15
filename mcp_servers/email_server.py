@@ -38,7 +38,7 @@ from typing import Optional
 from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel
 
-mcp = FastMCP("gmail-server", description="Gmail outreach and reply tracking for sales agents")
+mcp = FastMCP("gmail-server", instructions="Gmail outreach and reply tracking for sales agents")
 
 # Lazy-loaded Gmail API client
 _gmail_service = None

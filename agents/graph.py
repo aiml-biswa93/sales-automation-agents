@@ -11,11 +11,17 @@ Full pipeline:
         if no leads      → END early
     → END
 
-Streaming:
-  graph.astream_events(state, version="v2") yields per-node, per-token events.
-  FastAPI /stream/runs/{run_id} forwards these as SSE to the client browser.
+Checkpointing (Phase 4):
+  Pass an AsyncSqliteSaver to build_graph(checkpointer=cp).
+  Every node transition is saved to checkpoints.db.
+  Runs survive restarts and can be resumed by thread_id (= run_id).
 
-Human-in-the-loop (Phase 5 addition):
+Streaming (Phase 4 → FastAPI SSE):
+  graph.astream_events(state, config=get_config(run_id), version="v2")
+  yields structured events for every node start/end/token.
+  FastAPI /stream/runs/{run_id} forwards these as SSE to the browser.
+
+Human-in-the-loop:
   LinkedIn DMs are queued at GET /linkedin-queue — a human approves
   before any message goes out on LinkedIn.
 """
@@ -48,19 +54,30 @@ def route_after_outreach(state: AgentState) -> str:
 
 # ── Graph builder ─────────────────────────────────────────────────────────────
 
-def build_graph() -> StateGraph:
+def build_graph(checkpointer=None):
     """
     Compile and return the full sales agent graph.
 
+    Args:
+        checkpointer: Optional AsyncSqliteSaver (from agents.checkpoint).
+                      When provided, every node transition is persisted to disk.
+                      Runs can be resumed by passing the same thread_id (run_id).
+
     Usage:
+        # Without checkpointing (tests / quick runs)
         graph = build_graph()
+        result = await graph.ainvoke(state)
 
-        # Single invocation (blocking)
-        result = await graph.ainvoke(initial_state)
+        # With checkpointing (FastAPI production)
+        async with get_checkpointer() as cp:
+            graph = build_graph(checkpointer=cp)
+            result = await graph.ainvoke(state, config=get_config(run_id))
 
-        # Streaming (token-by-token, piped to SSE)
-        async for event in graph.astream_events(initial_state, version="v2"):
-            yield event
+        # Streaming to SSE (Phase 4 FastAPI route)
+        async with get_checkpointer() as cp:
+            graph = build_graph(checkpointer=cp)
+            async for event in graph.astream_events(state, config=get_config(run_id), version="v2"):
+                yield sse_from_event(event)
     """
     builder = StateGraph(AgentState)
 
@@ -91,8 +108,9 @@ def build_graph() -> StateGraph:
 
     builder.add_edge("engagement", END)
 
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer)
 
 
-# Singleton — import this in FastAPI routes
+# Singleton without checkpointer — for tests and quick imports
+# FastAPI routes build their own with checkpointer=cp inside the async context
 sales_agent_graph = build_graph()

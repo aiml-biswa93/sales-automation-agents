@@ -1,0 +1,18 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer utilities {
+  .pipeline-node {
+    @apply flex flex-col items-center justify-center w-32 h-20 rounded-xl border-2 border-gray-200 bg-white shadow-sm text-sm font-medium transition-all duration-300;
+  }
+  .pipeline-node.active {
+    @apply border-blue-500 bg-blue-50 shadow-md shadow-blue-100 scale-105;
+  }
+  .pipeline-node.done {
+    @apply border-green-500 bg-green-50;
+  }
+  .pipeline-node.idle {
+    @apply border-gray-200 bg-white opacity-60;
+  }
+}

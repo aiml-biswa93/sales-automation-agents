@@ -35,3 +35,13 @@ chroma_db/
 # OS
 .DS_Store
 Thumbs.db
+
+# SQLite checkpoints (runtime data)
+checkpoints.db
+checkpoints.db-journal
+*.db-journal
+
+# Frontend build artefacts
+frontend/node_modules/
+frontend/.next/
+frontend/.env.local

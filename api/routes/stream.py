@@ -1,12 +1,25 @@
 """
-Stream Router — Server-Sent Events (SSE)
+Stream Router — Real SSE from LangGraph (Phase 5)
 
-Clients subscribe here to receive live agent output as the graph executes.
-Every node emits events: researcher finds leads, scorer ranks them,
-outreach writes emails, engagement detects replies — all streamed in real time.
+Two SSE modes:
 
-Phase 1: Demo generator simulates the full pipeline.
-Phase 5: Real astream_events() from the compiled LangGraph graph.
+  GET /stream/runs/{run_id}   [PRIMARY]
+    Subscribes to an existing run started by POST /leads/research.
+    Reads from RunRecord.events with a cursor — events are never lost
+    even if the client connects after the run started.
+    Polls until record.status in ("complete", "failed").
+
+  GET /stream/demo            [UTILITY]
+    Starts a fresh graph run inline (no prior POST needed).
+    Uses astream() node-by-node for fast, lightweight demo.
+
+JavaScript client example:
+    const es = new EventSource(`/stream/runs/${runId}`);
+    es.addEventListener('node_start',   e => console.log('▶', JSON.parse(e.data).node));
+    es.addEventListener('agent_update', e => console.log(JSON.parse(e.data).msg));
+    es.addEventListener('token',        e => process.stdout.write(JSON.parse(e.data).content));
+    es.addEventListener('run_complete', e => { console.log('✅', JSON.parse(e.data)); es.close(); });
+    es.addEventListener('error',        e => { console.error(JSON.parse(e.data)); es.close(); });
 """
 
 import asyncio
@@ -15,96 +28,129 @@ import uuid
 from fastapi import APIRouter
 from sse_starlette.sse import EventSourceResponse
 
+from api.core.run_registry import get_run, make_sse
+
 router = APIRouter()
 
 
+# ── Primary: subscribe to an existing run ────────────────────────────────────
+
+async def _run_event_generator(run_id: str):
+    """
+    Subscribe to RunRecord.events for a run started by POST /leads/research.
+
+    Design:
+      - Maintains a cursor into record.events (append-only list)
+      - Emits any new events since last cursor position
+      - Polls every 50ms (asyncio.sleep(0.05)) for new events
+      - Stops when record.status is "complete" or "failed" AND cursor caught up
+
+    This replay-from-cursor approach means:
+      - Late SSE connections still see all events (no events lost)
+      - Multiple clients can subscribe to the same run simultaneously
+      - Works even if the run finishes before the first SSE connect
+    """
+    record = get_run(run_id)
+
+    if not record:
+        # Run not found — emit an error and close
+        yield make_sse("error", {"run_id": run_id, "error": "Run not found. Start a run first with POST /leads/research"})
+        yield make_sse("done",  {"run_id": run_id})
+        return
+
+    cursor = 0
+
+    while True:
+        # ── Drain all new events ──────────────────────────────────────────────
+        while cursor < len(record.events):
+            yield record.events[cursor]
+            cursor += 1
+
+        # ── Check if run is finished ──────────────────────────────────────────
+        if record.status in ("complete", "failed") and cursor >= len(record.events):
+            break
+
+        # ── Poll: wait for more events ────────────────────────────────────────
+        await asyncio.sleep(0.05)
+
+    yield make_sse("done", {"run_id": run_id, "status": record.status})
+
+
+# ── Demo: inline graph run (no prior POST needed) ─────────────────────────────
+
 async def _demo_event_generator(run_id: str):
     """
-    Simulates the full LinkedIn → Gmail → DM Queue pipeline event stream.
-    Replace with graph.astream_events() in Phase 5.
+    Start a real graph run inline and stream node-by-node events.
+    Uses astream(stream_mode='updates') which yields {node: state_update} dicts.
+    No checkpointing — fast, lightweight, for demo/testing.
     """
-    steps = [
-        # Researcher
-        {"agent": "researcher", "status": "running",
-         "msg": "Searching LinkedIn for VP Sales / Head of Revenue in SaaS (10–500 employees)..."},
-        {"agent": "researcher", "status": "running",
-         "msg": "Found 8 profiles via Proxycurl. Enriching with work emails..."},
-        {"agent": "researcher", "status": "running",
-         "msg": "✓ Enriched: Sarah Chen @ Acme SaaS — work email verified"},
-        {"agent": "researcher", "status": "running",
-         "msg": "✓ Enriched: Mark Davis @ TechCorp — work email verified"},
-        {"agent": "researcher", "status": "done",
-         "msg": "Research complete — 8 leads enriched with LinkedIn data + verified emails."},
+    from agents.graph import build_graph
+    from api.models.schemas import ICPProfile
 
-        # Scorer
-        {"agent": "scorer", "status": "running",
-         "msg": "Scoring 8 leads against ICP (SaaS, 10–500 emp, VP/Head titles)..."},
-        {"agent": "scorer", "status": "running",
-         "msg": "Sarah Chen: 91/100 ✅  |  Mark Davis: 87/100 ✅  |  Priya Nair: 82/100 ✅"},
-        {"agent": "scorer", "status": "done",
-         "msg": "Scoring complete — 5 leads above threshold (80+). 3 filtered out."},
-
-        # Outreach
-        {"agent": "outreach", "status": "running",
-         "msg": "Writing personalised email for Sarah Chen @ Acme SaaS..."},
-        {"agent": "outreach", "status": "running",
-         "msg": "📧 Gmail draft created for sarah.chen@acmesaas.com"},
-        {"agent": "outreach", "status": "running",
-         "msg": "💬 LinkedIn DM queued for Sarah Chen — awaiting your approval"},
-        {"agent": "outreach", "status": "running",
-         "msg": "Writing personalised email for Mark Davis @ TechCorp..."},
-        {"agent": "outreach", "status": "running",
-         "msg": "📧 Gmail draft created for mark.davis@techcorp.com"},
-        {"agent": "outreach", "status": "running",
-         "msg": "💬 LinkedIn DM queued for Mark Davis — awaiting your approval"},
-        {"agent": "outreach", "status": "done",
-         "msg": "Outreach complete — 5 Gmail drafts created, 5 LinkedIn DMs in queue."},
-
-        # Engagement
-        {"agent": "engagement", "status": "running",
-         "msg": "Scanning Gmail inbox for replies to previous outreach..."},
-        {"agent": "engagement", "status": "running",
-         "msg": "🔥 HOT LEAD: Reply detected from Emma Larsson @ NexGen — intent: INTERESTED"},
-        {"agent": "engagement", "status": "running",
-         "msg": "Follow-up draft created in Gmail thread — ready for your review"},
-        {"agent": "engagement", "status": "done",
-         "msg": "Engagement scan complete — 1 hot lead, 1 follow-up draft created."},
-
-        # Done
-        {"agent": "orchestrator", "status": "complete",
-         "msg": "✅ Run complete — 5 qualified leads, 5 Gmail drafts, 5 LinkedIn DMs pending approval, 1 hot reply."},
-    ]
-
-    for step in steps:
-        await asyncio.sleep(1.0)
-        yield {
-            "event": "agent_update",
-            "data":  json.dumps({**step, "run_id": run_id}),
-        }
-
-    yield {
-        "event": "done",
-        "data":  json.dumps({"run_id": run_id, "message": "Stream closed"}),
+    initial_state = {
+        "run_id":           run_id,
+        "campaign_id":      "demo",
+        "icp": ICPProfile(
+            industry="SaaS",
+            company_size_min=10,
+            company_size_max=500,
+            job_titles=["VP Sales", "CRO"],
+        ),
+        "max_leads":        3,
+        "raw_leads":        [],
+        "scored_leads":     [],
+        "outreach_leads":   [],
+        "dm_queue":         [],
+        "email_thread_ids": [],
+        "engagement_events":[],
+        "messages":         [],
+        "error":            None,
+        "completed":        False,
     }
 
+    graph = build_graph()
+
+    async for chunk in graph.astream(initial_state, stream_mode="updates"):
+        for node_name, state_update in chunk.items():
+            messages = state_update.get("messages", []) if isinstance(state_update, dict) else []
+            for msg in messages:
+                yield make_sse("agent_update", {
+                    "agent":  node_name,
+                    "msg":    msg,
+                    "run_id": run_id,
+                })
+            yield make_sse("node_end", {"node": node_name, "run_id": run_id})
+
+    yield make_sse("done", {"run_id": run_id, "message": "Stream closed"})
+
+
+# ── Routes ────────────────────────────────────────────────────────────────────
 
 @router.get("/runs/{run_id}")
 async def stream_run(run_id: str):
     """
-    Subscribe to live agent updates for a research run.
+    Subscribe to live SSE events for a research run.
 
-    JavaScript example:
-        const es = new EventSource(`/stream/runs/${runId}`);
-        es.addEventListener('agent_update', e => {
-            const data = JSON.parse(e.data);
-            console.log(`[${data.agent}] ${data.msg}`);
-        });
-        es.addEventListener('done', () => es.close());
+    The run must have been started via POST /leads/research.
+    Events are replayed from the beginning — late connections miss nothing.
+
+    Event types:
+      run_start     — run transitioned to "running"
+      node_start    — a pipeline node began (researcher / scorer / outreach / engagement)
+      agent_update  — a human-readable log line from inside the node
+      token         — an LLM token (when OPENAI_API_KEY is set)
+      node_end      — a node finished
+      run_complete  — pipeline done, includes lead/dm counts
+      error         — run failed with error message
+      done          — stream closed
     """
-    return EventSourceResponse(_demo_event_generator(run_id))
+    return EventSourceResponse(_run_event_generator(run_id))
 
 
 @router.get("/demo")
 async def stream_demo():
-    """Quick demo stream with a fresh run_id — for testing the SSE connection."""
+    """
+    Quick demo SSE stream — starts a fresh graph run without needing POST.
+    Good for testing the SSE connection and event format.
+    """
     return EventSourceResponse(_demo_event_generator(str(uuid.uuid4())))

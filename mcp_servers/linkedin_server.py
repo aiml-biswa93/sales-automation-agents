@@ -32,7 +32,7 @@ from pydantic import BaseModel
 
 mcp = FastMCP(
     "linkedin-server",
-    description="LinkedIn lead research and DM queue via Proxycurl API",
+    instructions="LinkedIn lead research and DM queue via Proxycurl API",
 )
 
 PROXYCURL_BASE = "https://nubela.co/proxycurl/api"
@@ -68,7 +68,34 @@ class LinkedInDM(BaseModel):
     campaign_id: Optional[str] = None
 
 
-# ── Helper ────────────────────────────────────────────────────────────────────
+# ── Dev mode stubs ────────────────────────────────────────────────────────────
+# When PROXYCURL_API_KEY is not set, every tool returns rich realistic data.
+# This lets you run the entire agent pipeline locally for free during development.
+
+_STUB_PEOPLE = [
+    {"linkedin_profile_url": "https://linkedin.com/in/sarah-chen-vpsales", "first_name": "Sarah",  "last_name": "Chen",    "headline": "VP Sales @ Acme SaaS",         "location": "San Francisco, CA", "company": "Acme SaaS"},
+    {"linkedin_profile_url": "https://linkedin.com/in/mark-davis-revenue",  "first_name": "Mark",   "last_name": "Davis",   "headline": "Head of Revenue @ TechCorp",    "location": "New York, NY",      "company": "TechCorp"},
+    {"linkedin_profile_url": "https://linkedin.com/in/priya-nair-cro",      "first_name": "Priya",  "last_name": "Nair",    "headline": "CRO @ GrowthOS",               "location": "Austin, TX",        "company": "GrowthOS"},
+    {"linkedin_profile_url": "https://linkedin.com/in/james-park-sales",    "first_name": "James",  "last_name": "Park",    "headline": "VP Sales @ PipelineHQ",        "location": "Chicago, IL",       "company": "PipelineHQ"},
+    {"linkedin_profile_url": "https://linkedin.com/in/emma-larsson-revenue", "first_name": "Emma",   "last_name": "Larsson", "headline": "Chief Revenue Officer @ NexGen","location": "Seattle, WA",       "company": "NexGen"},
+    {"linkedin_profile_url": "https://linkedin.com/in/carlos-mendez-sales",  "first_name": "Carlos", "last_name": "Mendez",  "headline": "VP Sales @ Streamline.io",     "location": "Miami, FL",         "company": "Streamline.io"},
+    {"linkedin_profile_url": "https://linkedin.com/in/aisha-okonkwo-growth", "first_name": "Aisha",  "last_name": "Okonkwo", "headline": "Head of Growth @ DataPilot",   "location": "Boston, MA",        "company": "DataPilot"},
+    {"linkedin_profile_url": "https://linkedin.com/in/tom-walsh-revenue",    "first_name": "Tom",    "last_name": "Walsh",   "headline": "VP Revenue @ CloudBridge",     "location": "Denver, CO",        "company": "CloudBridge"},
+]
+
+_STUB_PROFILES = {
+    "sarah-chen-vpsales":  {"first_name": "Sarah",  "last_name": "Chen",    "headline": "VP Sales @ Acme SaaS",          "summary": "10+ yrs building outbound sales engines at SaaS companies. Love pipeline, quota, and closing.", "personal_emails": ["sarah.chen@acmesaas.com"],   "experiences": [{"title": "VP Sales",          "company": "Acme SaaS",   "duration_short": "2 yrs"}], "skills": [{"name": "B2B Sales"}, {"name": "Outbound"}, {"name": "CRM"}, {"name": "SalesForce"}], "follower_count": 3200},
+    "mark-davis-revenue":  {"first_name": "Mark",   "last_name": "Davis",   "headline": "Head of Revenue @ TechCorp",    "summary": "Revenue leader focused on PLG + sales-assist motions. Obsessed with pipeline efficiency.",      "personal_emails": ["mark.davis@techcorp.com"],   "experiences": [{"title": "Head of Revenue",   "company": "TechCorp",    "duration_short": "1 yr"}],  "skills": [{"name": "Revenue Operations"}, {"name": "Sales Leadership"}, {"name": "HubSpot"}],     "follower_count": 2100},
+    "priya-nair-cro":      {"first_name": "Priya",  "last_name": "Nair",    "headline": "CRO @ GrowthOS",               "summary": "Building repeatable revenue. Former Salesforce AE. Joined GrowthOS at seed.",               "personal_emails": ["p.nair@growthos.io"],        "experiences": [{"title": "CRO",               "company": "GrowthOS",    "duration_short": "3 yrs"}], "skills": [{"name": "Sales Strategy"}, {"name": "GTM"}, {"name": "Pipeline"}],                      "follower_count": 4500},
+    "james-park-sales":    {"first_name": "James",  "last_name": "Park",    "headline": "VP Sales @ PipelineHQ",        "summary": "Early-stage sales leader. Scaled PipelineHQ from $0 to $3M ARR.",                          "personal_emails": ["james@pipelinehq.com"],      "experiences": [{"title": "VP Sales",          "company": "PipelineHQ",  "duration_short": "2 yrs"}], "skills": [{"name": "Early-Stage Sales"}, {"name": "Outbound"}, {"name": "Sequencing"}],            "follower_count": 1800},
+    "emma-larsson-revenue": {"first_name": "Emma",  "last_name": "Larsson", "headline": "Chief Revenue Officer @ NexGen","summary": "CRO building enterprise sales motion at NexGen. Ex-Gong, Salesloft.",                       "personal_emails": ["emma.larsson@nexgen.se"],    "experiences": [{"title": "CRO",               "company": "NexGen",      "duration_short": "18 mo"}], "skills": [{"name": "Enterprise Sales"}, {"name": "Gong"}, {"name": "Salesloft"}, {"name": "QBR"}],  "follower_count": 7200},
+    "carlos-mendez-sales":  {"first_name": "Carlos","last_name": "Mendez",  "headline": "VP Sales @ Streamline.io",     "summary": "Multilingual sales leader. Scaled LATAM + US markets for Streamline.io.",                   "personal_emails": ["carlos@streamline.io"],      "experiences": [{"title": "VP Sales",          "company": "Streamline.io","duration_short": "1 yr"}], "skills": [{"name": "LATAM Sales"}, {"name": "Outbound"}, {"name": "HubSpot"}],                     "follower_count": 2900},
+    "aisha-okonkwo-growth": {"first_name": "Aisha", "last_name": "Okonkwo", "headline": "Head of Growth @ DataPilot",  "summary": "Growth + demand gen. Background in PLG and content-led growth at DataPilot.",               "personal_emails": ["a.okonkwo@datapilot.ai"],    "experiences": [{"title": "Head of Growth",    "company": "DataPilot",   "duration_short": "2 yrs"}], "skills": [{"name": "PLG"}, {"name": "Demand Gen"}, {"name": "Analytics"}],                         "follower_count": 5100},
+    "tom-walsh-revenue":    {"first_name": "Tom",   "last_name": "Walsh",   "headline": "VP Revenue @ CloudBridge",     "summary": "Revenue ops & sales. Led CloudBridge from Series A through B.",                             "personal_emails": ["t.walsh@cloudbridge.io"],    "experiences": [{"title": "VP Revenue",        "company": "CloudBridge", "duration_short": "3 yrs"}], "skills": [{"name": "Revenue Ops"}, {"name": "Sales Enablement"}, {"name": "Forecasting"}],          "follower_count": 3800},
+}
+
+def _is_dev_mode() -> bool:
+    return not os.getenv("PROXYCURL_API_KEY", "").strip()
 
 def _headers() -> dict:
     key = os.getenv("PROXYCURL_API_KEY", "")
@@ -99,7 +126,28 @@ async def search_people(params: PeopleSearchParams) -> dict:
 
     Agents call this in the Researcher node to find leads matching the ICP.
     Cost: ~$0.03 per search call (returns up to 10 results).
+
+    Dev mode (no PROXYCURL_API_KEY): returns 8 realistic stub profiles instantly.
     """
+    if _is_dev_mode():
+        results = _STUB_PEOPLE[:params.limit]
+        return {
+            "count": len(results),
+            "dev_mode": True,
+            "leads": [
+                {
+                    "linkedin_url": r["linkedin_profile_url"],
+                    "first_name":   r["first_name"],
+                    "last_name":    r["last_name"],
+                    "headline":     r["headline"],
+                    "location":     r["location"],
+                    "company":      r["company"],
+                }
+                for r in results
+            ],
+            "next_page": None,
+        }
+
     data = await _get("/v2/search/person", {
         "headline": params.job_title,
         "company": params.company_name,
@@ -135,7 +183,31 @@ async def enrich_person(linkedin_url: str, find_email: bool = True) -> dict:
     Agents call this in the Researcher node after search_people() to get
     the email address needed for Gmail outreach.
     Cost: ~$0.01 per enrichment + $0.01 extra for email lookup.
+
+    Dev mode: returns realistic stub enrichment data matched by URL slug.
     """
+    if _is_dev_mode():
+        # Extract slug from URL: linkedin.com/in/sarah-chen-vpsales → sarah-chen-vpsales
+        slug = linkedin_url.rstrip("/").split("/")[-1]
+        data = _STUB_PROFILES.get(slug, _STUB_PROFILES["sarah-chen-vpsales"])
+        return {
+            "linkedin_url":   linkedin_url,
+            "full_name":      f"{data['first_name']} {data['last_name']}",
+            "first_name":     data["first_name"],
+            "last_name":      data["last_name"],
+            "headline":       data["headline"],
+            "summary":        data["summary"],
+            "location":       "United States",
+            "company":        data["experiences"][0]["company"],
+            "job_title":      data["experiences"][0]["title"],
+            "work_email":     data["personal_emails"][0],
+            "phone":          None,
+            "skills":         [s["name"] for s in data["skills"]],
+            "profile_pic":    None,
+            "follower_count": data["follower_count"],
+            "dev_mode":       True,
+        }
+
     params = {
         "url": linkedin_url,
         "extra": "include",
